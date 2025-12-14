@@ -88,7 +88,7 @@ async function run() {
     app.get("/tuitions", async (req, res) => {
       const query = {};
       const { email } = req.query;
-      // /parcels?email
+      // /tuitions?email
       if (email) {
         query.senderEmail = email;
       }
@@ -97,13 +97,45 @@ async function run() {
       const result = await cursor.toArray();
       res.send(result);
     });
+    app.get("/tuitions", async (req, res) => {
+      const query = {};
+      const { email } = req.query;
+      // /tuitions?email
+      if (email) {
+        query.senderEmail = email;
+      }
+
+      const options = { sort: { createdAt: -1 } };
+
+      const cursor = tuitionsCollection.find(query, options);
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+
+    app.get("/tuitions/:id", async (req, res) => {
+      const id = req.params.id;
+      const query = { _id: new ObjectId(id) };
+      const result = await tuitionsCollection.findOne(query);
+      res.send(result);
+    });
 
     app.post("/tuitions", async (req, res) => {
       const parcel = req.body;
+
+      // tuition created time
+      parcel.createdAt = new Date();
+
       const result = await tuitionsCollection.insertOne(parcel);
       res.send(result);
     });
 
+    app.delete("/tuitions/:id", async (req, res) => {
+      const id = req.params.id;
+      const query = { _id: new ObjectId(id) };
+
+      const result = await tuitionsCollection.deleteOne(query);
+      res.send(result);
+    });
     // Send a ping to confirm a successful connection
     await client.db("admin").command({ ping: 1 });
     console.log(
