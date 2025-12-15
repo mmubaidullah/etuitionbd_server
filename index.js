@@ -47,7 +47,6 @@ const verifyFVToken = async (req, res, next) => {
 };
 
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.n1ywsso.mongodb.net/?appName=Cluster0`;
-console.log(uri);
 
 // Create a MongoClient with a MongoClientOptions object to set the Stable API version
 const client = new MongoClient(uri, {
@@ -62,13 +61,12 @@ async function run() {
   try {
     // Connect the client to the server	(optional starting in v4.7)
     await client.connect();
-    console.log("MongoDB connected ✅");
 
-    const db = client.db("eTuitionBD_db");
+    const db = client.db("etuitionbd_db");
     const userCollection = db.collection("users");
-    const tuitionsCollection = db.collection("tuitions");
-    const applicationCollection = db.collection("applications");
+    const tuitionCollection = db.collection("tuitions");
     const paymentCollection = db.collection("payments");
+    const tutorsCollection = db.collection("tutors");
 
     // user related apis
     app.post("/users", async (req, res) => {
@@ -97,7 +95,7 @@ async function run() {
 
       const options = { sort: { createdAt: -1 } };
 
-      const cursor = tuitionsCollection.find(query, options);
+      const cursor = tuitionCollection.find(query, options);
       const result = await cursor.toArray();
       res.send(result);
     });
@@ -105,17 +103,17 @@ async function run() {
     app.get("/tuitions/:id", async (req, res) => {
       const id = req.params.id;
       const query = { _id: new ObjectId(id) };
-      const result = await tuitionsCollection.findOne(query);
+      const result = await tuitionCollection.findOne(query);
       res.send(result);
     });
 
     app.post("/tuitions", async (req, res) => {
-      const parcel = req.body;
+      const tuition = req.body;
 
       // tuition created time
-      parcel.createdAt = new Date();
+      tuition.createdAt = new Date();
 
-      const result = await tuitionsCollection.insertOne(parcel);
+      const result = await tuitionCollection.insertOne(tuition);
       res.send(result);
     });
 
@@ -123,7 +121,7 @@ async function run() {
       const id = req.params.id;
       const query = { _id: new ObjectId(id) };
 
-      const result = await tuitionsCollection.deleteOne(query);
+      const result = await tuitionCollection.deleteOne(query);
       res.send(result);
     });
 
@@ -139,7 +137,7 @@ async function run() {
               currency: "USD",
               unit_amount: amount,
               product_data: {
-                name: `Please pay for: ${paymentInfo.parcelName}`,
+                name: `Please pay for: ${paymentInfo.tuitionName}`,
               },
             },
             quantity: 1,
@@ -147,8 +145,8 @@ async function run() {
         ],
         mode: "payment",
         metadata: {
-          parcelId: paymentInfo.parcelId,
-          parcelName: paymentInfo.parcelName,
+          tuitionId: paymentInfo.tuitionId,
+          tuitionName: paymentInfo.tuitionName,
         },
         customer_email: paymentInfo.senderEmail,
         success_url: `${process.env.SITE_DOMAIN}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
@@ -169,7 +167,7 @@ async function run() {
               currency: "USD",
               unit_amount: amount,
               product_data: {
-                name: paymentInfo.parcelName,
+                name: paymentInfo.tuitionName,
               },
             },
             quantity: 1,
@@ -178,8 +176,8 @@ async function run() {
         customer_email: paymentInfo.senderEmail,
         mode: "payment",
         metadata: {
-          parcelId: paymentInfo.parcelId,
-          parcelName: paymentInfo.parcelName,
+          tuitionId: paymentInfo.tuitionId,
+          tuitionName: paymentInfo.tuitionName,
         },
         success_url: `${process.env.SITE_DOMAIN}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${process.env.SITE_DOMAIN}/dashboard/payment-cancelled`,
@@ -210,7 +208,7 @@ async function run() {
       const trackingId = generateTarckingId();
 
       if (session.payment_status === "paid") {
-        const id = session.metadata.parcelId;
+        const id = session.metadata.tuitionId;
         const query = { _id: new ObjectId(id) };
         const update = {
           $set: {
@@ -219,14 +217,14 @@ async function run() {
           },
         };
 
-        const result = await tuitionsCollection.updateOne(query, update);
+        const result = await tuitionCollection.updateOne(query, update);
 
         const payment = {
           amount: session.amount_total / 100,
           currency: session.currency,
           customerEmail: session.customer_email,
-          parcelId: session.metadata.parcelId,
-          parcelName: session.metadata.parcelName,
+          tuitionId: session.metadata.tuitionId,
+          tuitionName: session.metadata.tuitionName,
           transactionId: session.payment_intent,
           paymentStatus: session.payment_status,
           paidAt: new Date(),
@@ -236,7 +234,7 @@ async function run() {
           const resultPayment = await paymentCollection.insertOne(payment);
           res.send({
             success: true,
-            modifyParcel: result,
+            modifyTuition: result,
             trackingId: trackingId,
             transactionId: session.payment_intent,
             paymentInfo: resultPayment,
@@ -266,6 +264,53 @@ async function run() {
       }
       const cursor = paymentCollection.find(query).sort({ paidAt: -1 });
       const result = await cursor.toArray();
+      res.send(result);
+    });
+    //******************************************/
+    // tutors related apis
+    app.get("/tutors", async (req, res) => {
+      const query = {};
+      if (req.query.status) {
+        query.status = req.query.status;
+      }
+      const cursor = tutorsCollection.find(query);
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+    app.post("/tutors", async (req, res) => {
+      const tutor = req.body;
+      tutor.status = "pending";
+      // tutor created time
+      tutor.createdAt = new Date();
+      const result = await tutorsCollection.insertOne(tutor);
+      res.send(result);
+    });
+    app.patch("/tutors/:id",  async (req, res) => {
+      const status = req.body.status;
+      const id = req.params.id;
+      const query = { _id: new ObjectId(id) };
+      const updatedDoc = {
+        $set: {
+          status: status,
+        },
+      };
+
+      const result = await tutorsCollection.updateOne(query, updatedDoc);
+
+      if (status === "approved") {
+        const email = req.body.email;
+        const userQuery = { email };
+        const updateUser = {
+          $set: {
+            role: "tutor",
+          },
+        };
+        const userResult = await userCollection.updateOne(
+          userQuery,
+          updateUser
+        );
+      }
+
       res.send(result);
     });
     //******************************************/
