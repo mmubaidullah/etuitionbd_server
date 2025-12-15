@@ -187,85 +187,96 @@ async function run() {
       // res.redirect(303, session.url);
     });
 
-    app.patch("/payment-success", async (req, res) => {
-      const sessionId = req.query.session_id;
-      const session = await stripe.checkout.sessions.retrieve(sessionId);
+    app.patch(
+      "/payment-success",
+      //  verifyFVToken,
+      async (req, res) => {
+        const sessionId = req.query.session_id;
+        const session = await stripe.checkout.sessions.retrieve(sessionId);
 
-      // console.log("session reteieve", session);
-      const transactionId = session.payment_intent;
-      const query = { transactionId: transactionId };
+        // console.log("session reteieve", session);
+        const transactionId = session.payment_intent;
+        const query = { transactionId: transactionId };
 
-      const paymentExist = await paymentCollection.findOne(query);
-      console.log(paymentExist);
-      if (paymentExist) {
-        return res.send({
-          message: "already exists",
-          transactionId,
-          trackingId: paymentExist.trackingId,
-        });
-      }
-
-      const trackingId = generateTarckingId();
-
-      if (session.payment_status === "paid") {
-        const id = session.metadata.tuitionId;
-        const query = { _id: new ObjectId(id) };
-        const update = {
-          $set: {
-            paymentStatus: "paid",
-            trackingId: trackingId,
-          },
-        };
-
-        const result = await tuitionCollection.updateOne(query, update);
-
-        const payment = {
-          amount: session.amount_total / 100,
-          currency: session.currency,
-          customerEmail: session.customer_email,
-          tuitionId: session.metadata.tuitionId,
-          tuitionName: session.metadata.tuitionName,
-          transactionId: session.payment_intent,
-          paymentStatus: session.payment_status,
-          paidAt: new Date(),
-          trackingId: trackingId,
-        };
-        if (session.payment_status === "paid") {
-          const resultPayment = await paymentCollection.insertOne(payment);
-          res.send({
-            success: true,
-            modifyTuition: result,
-            trackingId: trackingId,
-            transactionId: session.payment_intent,
-            paymentInfo: resultPayment,
+        const paymentExist = await paymentCollection.findOne(query);
+        console.log(paymentExist);
+        if (paymentExist) {
+          return res.send({
+            message: "already exists",
+            transactionId,
+            trackingId: paymentExist.trackingId,
           });
         }
 
-        res.send(result);
-      }
+        const trackingId = generateTarckingId();
 
-      res.send({ success: false });
-    });
+        if (session.payment_status === "paid") {
+          const id = session.metadata.tuitionId;
+          const query = { _id: new ObjectId(id) };
+          const update = {
+            $set: {
+              paymentStatus: "paid",
+              trackingId: trackingId,
+            },
+          };
+
+          const result = await tuitionCollection.updateOne(query, update);
+
+          const payment = {
+            amount: session.amount_total / 100,
+            currency: session.currency,
+            customerEmail: session.customer_email,
+            tuitionId: session.metadata.tuitionId,
+            tuitionName: session.metadata.tuitionName,
+            transactionId: session.payment_intent,
+            paymentStatus: session.payment_status,
+            paidAt: new Date(),
+            trackingId: trackingId,
+          };
+          if (session.payment_status === "paid") {
+            const resultPayment = await paymentCollection.insertOne(payment);
+            res.send({
+              success: true,
+              modifyTuition: result,
+              trackingId: trackingId,
+              transactionId: session.payment_intent,
+              paymentInfo: resultPayment,
+            });
+          }
+
+          res.send(result);
+        }
+
+        res.send({ success: false });
+      }
+    );
 
     // payment get
-    app.get("/payments", verifyFVToken, async (req, res) => {
-      const email = req.query.email;
-      const query = {};
+    app.get(
+      "/payments",
+      // verifyFVToken,
+      async (req, res) => {
+        const email = req.query.email;
+        const query = {};
 
-      // console.log("headers:", req.headers);
+        // console.log("headers:", req.headers);
 
-      if (email) {
-        query.customerEmail = email;
+        if (email) {
+          query.customerEmail = email;
 
-        // check email address
-        if (email !== req.decoded_email) {
-          return res.status(403).send({ massege: "unauthorized access" });
+          // check email address
+          // if (email !== req.decoded_email) {
+          //   return res.status(403).send({ massege: "unauthorized access" });
+          // }
+          if (email) {
+            query.customerEmail = email;
+          }
         }
+        const cursor = paymentCollection.find(query).sort({ paidAt: -1 });
+        const result = await cursor.toArray();
+        res.send(result);
       }
-      const cursor = paymentCollection.find(query).sort({ paidAt: -1 });
-      const result = await cursor.toArray();
-      res.send(result);
-    });
+    );
     //******************************************/
     // tutors related apis
     app.get("/tutors", async (req, res) => {
@@ -285,34 +296,38 @@ async function run() {
       const result = await tutorsCollection.insertOne(tutor);
       res.send(result);
     });
-    app.patch("/tutors/:id",  async (req, res) => {
-      const status = req.body.status;
-      const id = req.params.id;
-      const query = { _id: new ObjectId(id) };
-      const updatedDoc = {
-        $set: {
-          status: status,
-        },
-      };
-
-      const result = await tutorsCollection.updateOne(query, updatedDoc);
-
-      if (status === "approved") {
-        const email = req.body.email;
-        const userQuery = { email };
-        const updateUser = {
+    app.patch(
+      "/tutors/:id",
+      // verifyFVToken,
+      async (req, res) => {
+        const status = req.body.status;
+        const id = req.params.id;
+        const query = { _id: new ObjectId(id) };
+        const updatedDoc = {
           $set: {
-            role: "tutor",
+            status: status,
           },
         };
-        const userResult = await userCollection.updateOne(
-          userQuery,
-          updateUser
-        );
-      }
 
-      res.send(result);
-    });
+        const result = await tutorsCollection.updateOne(query, updatedDoc);
+
+        if (status === "approved") {
+          const email = req.body.email;
+          const userQuery = { email };
+          const updateUser = {
+            $set: {
+              role: "tutor",
+            },
+          };
+          const userResult = await userCollection.updateOne(
+            userQuery,
+            updateUser
+          );
+        }
+
+        res.send(result);
+      }
+    );
     //******************************************/
     // Send a ping to confirm a successful connection
     await client.db("admin").command({ ping: 1 });
