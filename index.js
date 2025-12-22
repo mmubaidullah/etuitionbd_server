@@ -1,54 +1,17 @@
 const express = require("express");
 const cors = require("cors");
-const app = express();
 require("dotenv").config();
-const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+const app = express();
+const port = 3000;
+const jwt = require("jsonwebtoken");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 
-const port = process.env.PORT || 3000;
-const crypto = require("crypto");
-
-const admin = require("firebase-admin");
-
-const serviceAccount = require("./etuitionbd-office-firebase-adminsdk.json");
-
-admin.initializeApp({
-  credential: admin.credential.cert(serviceAccount),
-});
-
-function generateTarckingId() {
-  const prefix = "PRCL";
-  const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const rendom = crypto.randomBytes(3).toString("hex").toUpperCase();
-
-  return `${prefix}-${date}-${rendom}`;
-}
-
-//middleware
 app.use(cors());
 app.use(express.json());
 
-const verifyFVToken = async (req, res, next) => {
-  console.log("headers in the middleware", req.headers.authorization);
-  const token = req.headers.authorization;
-
-  if (!token) {
-    return res.status(401).send({ massege: "unauthorized access" });
-  }
-  try {
-    const idToken = token.split(" ")[1];
-    const decoded = await admin.auth().verifyIdToken(idToken);
-    console.log("decoded", decoded);
-    req.decoded_email = decoded.email;
-    next();
-  } catch (err) {
-    return res.status(401).send({ massege: "unauthorized access" });
-  }
-};
-
+const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.n1ywsso.mongodb.net/?appName=Cluster0`;
 
-// Create a MongoClient with a MongoClientOptions object to set the Stable API version
 const client = new MongoClient(uri, {
   serverApi: {
     version: ServerApiVersion.v1,
@@ -57,310 +20,721 @@ const client = new MongoClient(uri, {
   },
 });
 
+//Middleware
+//Verify JWT Token
+const verifyJWTToken = (req, res, next) => {
+  const authorization = req.headers.authorization;
+  console.log("Auth: ", authorization);
+  if (!authorization) {
+    return res.status(401).send({ message: "Unauthorized Access" });
+  }
+  const token = authorization.split(" ")[1];
+  if (!token) {
+    return res.status(401).send({ message: "Unauthorized Access" });
+  }
+
+  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
+    if (err) {
+      return res.status(401).send({ message: "Unauthorized Access" });
+    }
+    req.user = decoded;
+    next();
+  });
+};
+
 async function run() {
   try {
     // Connect the client to the server	(optional starting in v4.7)
-    await client.connect();
+    //await client.connect();
 
-    const db = client.db("etuitionbd_db");
-    const userCollection = db.collection("users");
-    const tuitionCollection = db.collection("tuitions");
-    const paymentCollection = db.collection("payments");
-    const tutorsCollection = db.collection("tutors");
+    //dataBase, Collection
+    const dataBase = client.db("eTuition");
+    const userCollection = dataBase.collection("Users");
+    const tuitionPostCollection = dataBase.collection("Tuition_Post");
+    const tutorApplicationCollection = dataBase.collection(
+      "Tutor_Application_Post"
+    );
+    const paymentHistory = dataBase.collection("Payment_History");
 
-    // user related apis
-    app.get("/users", verifyFVToken, async (req, res) => {
-      const cursor = userCollection.find();
-      const result = await cursor.toArray();
-      res.send(result);
+    //JWT API's
+    app.post("/getToken", (req, res) => {
+      const user = req.body;
+
+      if (!user || !user.email) {
+        return res.status(400).send({ message: "Invalid user data" });
+      }
+      const token = jwt.sign({ email: user.email }, process.env.JWT_SECRET, {
+        expiresIn: "1h",
+      });
+      res.send({ token: token });
     });
 
-    app.get("/users/:id", async (req, res) => {});
+    // Role Based Middleware
+    //Admin
+    const verifyADMIN = async (req, res, next) => {
+      const email = req.user.email;
+      const user = await userCollection.findOne({ email });
+      console.log("email:", email);
+      console.log("User:", user);
+      if (user?.role !== "admin")
+        return res.send({
+          message:
+            "You have no permission to access this page. Only Admin has the access",
+        });
 
-    app.get("/users/:email/role", async (req, res) => {
-      const email = req.params.email;
-      const query = { email };
-      const user = await userCollection.findOne(query);
-      res.send({ role: user?.role || "user" });
-    });
+      next();
+    };
 
+    //Student
+    const verifyStudent = async (req, res, next) => {
+      const email = req.user.email;
+      const user = await userCollection.findOne({ email });
+      console.log("email:", email);
+      console.log("User:", user);
+      if (user?.role !== "student")
+        return res.send({
+          message:
+            "You have no permission to access this page. Only Student has the access",
+        });
+
+      next();
+    };
+
+    //Tutor
+    const verifyTutor = async (req, res, next) => {
+      const email = req.user.email;
+      const user = await userCollection.findOne({ email });
+      console.log("email:", email);
+      console.log("User:", user);
+      if (user?.role !== "tutor")
+        return res.send({
+          message:
+            "You have no permission to access this page. Only Tutor has the access",
+        });
+
+      next();
+    };
+
+    // ------------\\
+    //Add Users
     app.post("/users", async (req, res) => {
       const user = req.body;
-      user.role = "user";
-      user.createdAt = new Date();
       const email = user.email;
-      const userExists = await userCollection.findOne({ email });
+      const existUser = await userCollection.findOne({ email });
 
-      if (userExists) {
-        return res.send({ message: "user exists" });
+      if (existUser) {
+        return res.send({ message: "User already exsist" });
       }
 
       const result = await userCollection.insertOne(user);
-      res.send(result);
+
+      res.send({
+        success: true,
+        result,
+      });
     });
 
-    app.patch("/users/:id", async (req, res) => {
+    //Get user role
+    app.get("/users/role/:email", verifyJWTToken, async (req, res) => {
+      const email = req.params.email;
+
+      const user = await userCollection.findOne({
+        email: email.toLowerCase() || email.toUpperCase(),
+      });
+
+      if (!user) {
+        return res.status(404).send({ message: "User not found" });
+      }
+
+      res.send({ role: user.role });
+    });
+
+    //Get User's Info by email
+    app.get("/users/:email", verifyJWTToken, async (req, res) => {
+      const email = req.params.email;
+      console.log("email", email);
+      const result = await userCollection.findOne({
+        email: email.toLowerCase() || email.toUpperCase(),
+      });
+      if (!result) {
+        return res.status(404).send({ message: "No result found" });
+      }
+
+      res.send({ result });
+    });
+
+    //Update User's Info (for-Users) working
+    app.put("/users/:id", verifyJWTToken, async (req, res) => {
       const id = req.params.id;
-      const roleInfo = req.body;
-      const query = { _id: new ObjectId(id) };
-      const updatedDoc = {
-        $set: {
-          role: roleInfo.role,
-        },
+
+      const updatedData = JSON.parse(
+        JSON.stringify({
+          name: req.body.name,
+          Image_URL: req.body.Image_URL,
+          phoneNumber: req.body.phoneNumber,
+        })
+      );
+
+      const result = await userCollection.findOneAndUpdate(
+        { _id: new ObjectId(id) },
+        { $set: updatedData },
+        { returnDocument: "after" }
+      );
+
+      return res.send({
+        success: true,
+        message: "Profile updated successfully",
+        updatedInfo: result.value,
+      });
+    });
+
+    //Get all tuitions
+    app.get("/allTuitions", async (req, res) => {
+      const {
+        grade,
+        subject,
+        location,
+        limit = 0,
+        skip = 0,
+        sort = "budget_desc",
+        search = "",
+      } = req.query;
+
+      //Sort
+      let sortQuery = {};
+
+      if (sort === "budget_desc") {
+        sortQuery = { Budget: -1 };
+      } else if (sort === "budget_asc") {
+        sortQuery = { Budget: 1 };
+      } else if (sort === "date_desc") {
+        sortQuery = { Date: -1 };
+      } else {
+        sortQuery = { Date: 1 };
+      }
+
+      //Filter
+      const filterQuery = {
+        $or: [
+          { Class: { $regex: search, $options: "i" } },
+          { Location: { $regex: search, $options: "i" } },
+          { Subjects: { $regex: search, $options: "i" } },
+        ],
       };
-      const result = await userCollection.updateOne(query, updatedDoc);
-      res.send(result);
-    });
 
-    //tuitions api
-    app.get("/tuitions", async (req, res) => {
-      const query = {};
-      const { email } = req.query;
-      // /tuitions?email
-      if (email) {
-        query.senderEmail = email;
+      if (grade) {
+        filterQuery.Class = grade;
       }
 
-      const options = { sort: { createdAt: -1 } };
-
-      const cursor = tuitionCollection.find(query, options);
-      const result = await cursor.toArray();
-      res.send(result);
-    });
-
-    app.get("/tuitions/:id", async (req, res) => {
-      const id = req.params.id;
-      const query = { _id: new ObjectId(id) };
-      const result = await tuitionCollection.findOne(query);
-      res.send(result);
-    });
-
-    app.post("/tuitions", async (req, res) => {
-      const tuition = req.body;
-
-      // tuition created time
-      tuition.createdAt = new Date();
-
-      const result = await tuitionCollection.insertOne(tuition);
-      res.send(result);
-    });
-
-    app.delete("/tuitions/:id", async (req, res) => {
-      const id = req.params.id;
-      const query = { _id: new ObjectId(id) };
-
-      const result = await tuitionCollection.deleteOne(query);
-      res.send(result);
-    });
-
-    //******************************************/
-    //payment related api
-    app.post("/payment-checkout-session", async (req, res) => {
-      const paymentInfo = req.body;
-      const amount = parseInt(paymentInfo.cost) * 100;
-      const session = await stripe.checkout.sessions.create({
-        line_items: [
-          {
-            price_data: {
-              currency: "USD",
-              unit_amount: amount,
-              product_data: {
-                name: `Please pay for: ${paymentInfo.tuitionName}`,
-              },
-            },
-            quantity: 1,
-          },
-        ],
-        mode: "payment",
-        metadata: {
-          tuitionId: paymentInfo.tuitionId,
-          tuitionName: paymentInfo.tuitionName,
-        },
-        customer_email: paymentInfo.senderEmail,
-        success_url: `${process.env.SITE_DOMAIN}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${process.env.SITE_DOMAIN}/dashboard/payment-cancelled`,
-      });
-      console.log(session);
-      res.send({ url: session.url });
-      // res.redirect(303, session.url);
-    });
-    //old
-    app.post("/create-checkout-session", async (req, res) => {
-      const paymentInfo = req.body;
-      const amount = parseInt(paymentInfo.cost) * 100;
-      const session = await stripe.checkout.sessions.create({
-        line_items: [
-          {
-            price_data: {
-              currency: "USD",
-              unit_amount: amount,
-              product_data: {
-                name: paymentInfo.tuitionName,
-              },
-            },
-            quantity: 1,
-          },
-        ],
-        customer_email: paymentInfo.senderEmail,
-        mode: "payment",
-        metadata: {
-          tuitionId: paymentInfo.tuitionId,
-          tuitionName: paymentInfo.tuitionName,
-        },
-        success_url: `${process.env.SITE_DOMAIN}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${process.env.SITE_DOMAIN}/dashboard/payment-cancelled`,
-      });
-      console.log(session);
-      res.send({ url: session.url });
-      // res.redirect(303, session.url);
-    });
-
-    app.patch("/payment-success", verifyFVToken, async (req, res) => {
-      const sessionId = req.query.session_id;
-      const session = await stripe.checkout.sessions.retrieve(sessionId);
-
-      // console.log("session reteieve", session);
-      const transactionId = session.payment_intent;
-      const query = { transactionId: transactionId };
-
-      const paymentExist = await paymentCollection.findOne(query);
-      console.log(paymentExist);
-      if (paymentExist) {
-        return res.send({
-          message: "already exists",
-          transactionId,
-          trackingId: paymentExist.trackingId,
-        });
+      if (subject) {
+        filterQuery.Subjects = { $regex: subject, $options: "i" };
       }
 
-      const trackingId = generateTarckingId();
+      if (location) {
+        filterQuery.Location = location;
+      }
 
-      if (session.payment_status === "paid") {
-        const id = session.metadata.tuitionId;
-        const query = { _id: new ObjectId(id) };
-        const update = {
-          $set: {
-            paymentStatus: "paid",
-            trackingId: trackingId,
-          },
-        };
+      const result = await tuitionPostCollection
+        .find({
+          ...filterQuery,
+          Status: "Approved",
+        })
+        .sort(sortQuery)
+        .limit(Number(limit))
+        .skip(Number(skip))
+        .toArray();
 
-        const result = await tuitionCollection.updateOne(query, update);
+      const count = await tuitionPostCollection.countDocuments({
+        ...filterQuery,
+        Status: "Approved",
+      });
 
-        const payment = {
-          amount: session.amount_total / 100,
-          currency: session.currency,
-          customerEmail: session.customer_email,
-          tuitionId: session.metadata.tuitionId,
-          tuitionName: session.metadata.tuitionName,
-          transactionId: session.payment_intent,
-          paymentStatus: session.payment_status,
-          paidAt: new Date(),
-          trackingId: trackingId,
-        };
-        if (session.payment_status === "paid") {
-          const resultPayment = await paymentCollection.insertOne(payment);
-          res.send({
-            success: true,
-            modifyTuition: result,
-            trackingId: trackingId,
-            transactionId: session.payment_intent,
-            paymentInfo: resultPayment,
-          });
-        }
+      res.send({ result, total: count });
+    });
+
+    //Get a specific tuition by ID
+    app.get("/allTuitions/:id", async (req, res) => {
+      const { id } = req.params;
+      const result = await tuitionPostCollection.findOne({
+        _id: new ObjectId(id),
+      });
+
+      res.send({
+        success: true,
+        result,
+      });
+    });
+
+    //All-Tutor
+    app.get("/allTutorPost/:role", async (req, res) => {
+      const role = req.params;
+      //console.log("role:", role)
+      const result = await userCollection.find(role).toArray();
+      res.send(result);
+    });
+
+    //Dynamic-Tuition Post
+    app.get("/dynamicTuitionPost", async (req, res) => {
+      const result = await tuitionPostCollection.find({Status: "Approved"}).limit(6).sort({Date: -1}).toArray();
+      res.send(result);
+    });
+
+    //Dynamic-Tutor
+    app.get("/dynamicTutorPost/:role", async (req, res) => {
+      const role = req.params;
+      console.log("role:", role);
+      const result = await userCollection.find(role).limit(6).toArray();
+      res.send(result);
+    });
+
+    //-----Admin Functionalities Start-----//
+    //Get all User's info
+    app.get("/allUsers", verifyJWTToken, verifyADMIN, async (req, res) => {
+      const result = await userCollection.find().toArray();
+
+      res.send(result);
+    });
+
+    //Get all Tuition-Post info
+    app.get(
+      "/allTuitionPost",
+      verifyJWTToken,
+      verifyADMIN,
+      async (req, res) => {
+        const result = await tuitionPostCollection.find().toArray();
 
         res.send(result);
       }
+    );
 
-      res.send({ success: false });
-    });
+    //Get all Payment info
+    app.get(
+      "/allPaymentInfo",
+      verifyJWTToken,
+      verifyADMIN,
+      async (req, res) => {
+        const result = await paymentHistory.find().toArray();
 
-    // payment get
-    app.get("/payments", verifyFVToken, async (req, res) => {
-      const email = req.query.email;
-      const query = {};
-
-      // console.log("headers:", req.headers);
-
-      if (email) {
-        query.customerEmail = email;
-
-        // check email address
-        // if (email !== req.decoded_email) {
-        //   return res.status(403).send({ massege: "unauthorized access" });
-        // }
-        if (email) {
-          query.customerEmail = email;
-        }
+        res.send(result);
       }
-      const cursor = paymentCollection.find(query).sort({ paidAt: -1 });
-      const result = await cursor.toArray();
-      res.send(result);
-    });
-    //******************************************/
-    // tutors related apis
-    app.get("/tutors", async (req, res) => {
-      const query = {};
-      if (req.query.status) {
-        query.status = req.query.status;
+    );
+
+    //Update Tuition Post Status
+    app.put(
+      "/postStatusUpdate/:id",
+      verifyJWTToken,
+      verifyADMIN,
+      async (req, res) => {
+        const id = req.params.id;
+
+        const result = await tuitionPostCollection.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: req.body },
+          { returnDocument: "after" }
+        );
+
+        return res.send({
+          success: true,
+          message: "Status updated successfully",
+          updatedInfo: result.value,
+        });
       }
-      const cursor = tutorsCollection.find(query);
-      const result = await cursor.toArray();
-      res.send(result);
-    });
-    app.post("/tutors", async (req, res) => {
-      const tutor = req.body;
-      tutor.status = "pending";
-      // tutor created time
-      tutor.createdAt = new Date();
-      const result = await tutorsCollection.insertOne(tutor);
-      res.send(result);
-    });
-    app.patch("/tutors/:id", verifyFVToken, async (req, res) => {
-      const status = req.body.status;
-      const id = req.params.id;
-      const query = { _id: new ObjectId(id) };
-      const updatedDoc = {
-        $set: {
-          status: status,
+    );
+
+    //Update User's Info (for-Admin)
+    app.put(
+      "/updateUsers/:id",
+      verifyJWTToken,
+      verifyADMIN,
+      async (req, res) => {
+        const id = req.params.id;
+
+        const updatedData = {
+          name: req.body.name,
+          role: req.body.role,
+          Image_URL: req.body.Image_URL,
+          phoneNumber: req.body.phoneNumber,
+        };
+
+        console.log(updatedData);
+
+        const result = await userCollection.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: updatedData },
+          { returnDocument: "after" }
+        );
+
+        console.log("result:", result);
+
+        return res.send({
+          success: true,
+          message: "Profile updated successfully",
+          updatedInfo: result,
+        });
+      }
+    );
+
+    //Delete User from the Database
+    app.delete(
+      "/allUsers/:id",
+      verifyJWTToken,
+      verifyADMIN,
+      async (req, res) => {
+        const { id } = req.params;
+        const objectId = new ObjectId(id);
+
+        const result = await userCollection.deleteOne({ _id: objectId });
+
+        res.send({
+          success: true,
+          result,
+        });
+      }
+    );
+    //-----Admin Functionalities End-----//
+
+    //-----Student Functionalities Start-----//
+    //Get My Tuitions
+    app.get(
+      "/tuitions/:email",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const email = req.params.email;
+        console.log("email", email);
+        const result = await tuitionPostCollection
+          .find({
+            Email: email.toLowerCase() || email.toUpperCase(),
+            Status: "Approved",
+          })
+          .toArray();
+
+        res.send({ result });
+      }
+    );
+
+    //Post New Tuition
+    app.post(
+      "/tuitionPost",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const data = req.body;
+        const result = await tuitionPostCollection.insertOne(data);
+
+        res.send({
+          success: true,
+          result,
+        });
+      }
+    );
+
+    // Update My-Tuitions Info by ID problem
+    app.put(
+      "/tuitionPost/:id",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const id = req.params.id;
+
+        const updatedData = JSON.parse(
+          JSON.stringify({
+            Class: req.body.Class,
+            Subjects: req.body.Subjects,
+            Budget: req.body.Budget,
+            Location: req.body.Location,
+          })
+        );
+
+        const result = await tuitionPostCollection.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: updatedData },
+          { returnDocument: "after" }
+        );
+
+        return res.send({
+          success: true,
+          message: "Tuition info updated successfully",
+          updatedInfo: result.value,
+        });
+      }
+    );
+
+    //Delete Tuition Post
+    app.delete(
+      "/tuitionPost/:id",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const { id } = req.params;
+        const objectId = new ObjectId(id);
+
+        const result = await tuitionPostCollection.deleteOne({ _id: objectId });
+
+        res.send({
+          success: true,
+          result,
+        });
+      }
+    );
+
+    //Get Tutor's Application for my Tuition Post
+    app.get(
+      "/tuitionApplication/:email",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const email = req.params.email;
+        console.log("email", email);
+        const result = await tutorApplicationCollection
+          .find({ studentEmail: email.toLowerCase() || email.toUpperCase() })
+          .toArray();
+
+        res.send({ result });
+      }
+    );
+
+    //Payment API
+    app.post("/create-checkout-session", async (req, res) => {
+      const paymentInfo = req.body;
+      console.log(paymentInfo);
+      const session = await stripe.checkout.sessions.create({
+        line_items: [
+          {
+            price_data: {
+              currency: "USD",
+              product_data: {
+                name: "Tuition-Fee",
+              },
+              unit_amount: paymentInfo?.tutorSalary * 100,
+            },
+            quantity: 1,
+          },
+        ],
+        mode: "payment",
+        customer_email: paymentInfo?.studentEmail,
+        metadata: {
+          studentEmail: paymentInfo?.studentEmail,
+          studentClass: paymentInfo?.studentClass,
+          studentID: paymentInfo?.studentID,
+          tutorID: paymentInfo?.tutorID,
+          tutorEmail: paymentInfo?.tutorEmail,
         },
-      };
+        success_url: `${process.env.SITE_DOMAIN}/dashboard/paymentSuccess?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${process.env.SITE_DOMAIN}/dashboard/appliedTutors`,
+      });
+      res.send({ url: session.url });
+    });
 
-      const result = await tutorsCollection.updateOne(query, updatedDoc);
+    app.put("/paymentSuccess", async (req, res) => {
+      const sessionID = req.query.session_id;
+      const Session = await stripe.checkout.sessions.retrieve(sessionID);
 
-      if (status === "approved") {
-        const email = req.body.email;
-        const userQuery = { email };
-        const updateUser = {
+      const transactionID = Session.payment_intent;
+      const filter = { transactionID: transactionID };
+
+      const transactionIDExist = await paymentHistory.findOne(filter);
+
+      if (transactionIDExist) {
+        return res.send({
+          message: "Payment history already exist.",
+          transactionID,
+        });
+      }
+
+      if (Session.payment_status === "paid") {
+        const id = Session.metadata.tutorID;
+        const filter = { _id: new ObjectId(id) };
+        const updateStatus = {
           $set: {
-            role: "tutor",
+            Status: "Approved",
           },
         };
-        const userResult = await userCollection.updateOne(
-          userQuery,
-          updateUser
+        const result = await tutorApplicationCollection.updateOne(
+          filter,
+          updateStatus
         );
       }
 
-      res.send(result);
+      const paymentInfo = {
+        Amount: Session.amount_total / 100,
+        transactionID: transactionID,
+        paymentStatus: Session.payment_status,
+        studentID: Session.metadata.studentID,
+        studentClass: Session.metadata.studentClass,
+        studentEmail: Session.metadata.studentEmail,
+        tutorID: Session.metadata.tutorID,
+        tutorEmail: Session.metadata.tutorEmail,
+        paidTime: new Date(),
+      };
+
+      if (Session.payment_status === "paid") {
+        const payResult = await paymentHistory.insertOne(paymentInfo);
+        res.send({ success: true, payResult });
+      }
+
+      res.send({ message: "Payment failed" });
     });
-    //******************************************/
+
+    //Reject a Tutor API working
+    app.put(
+      "/statusUpdate/:id",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const id = req.params.id;
+
+        const result = await tutorApplicationCollection.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: req.body },
+          { returnDocument: "after" }
+        );
+
+        return res.send({
+          success: true,
+          message: "Status updated successfully",
+          updatedInfo: result.value,
+        });
+      }
+    );
+
+    //Student Payment History API
+    app.get(
+      "/studentPayment/:email",
+      verifyJWTToken,
+      verifyStudent,
+      async (req, res) => {
+        const email = req.params.email;
+        console.log("email", email);
+        const result = await paymentHistory
+          .find({ studentEmail: email.toLowerCase() || email.toUpperCase() })
+          .toArray();
+
+        res.send({ result });
+      }
+    );
+    //-----Student Functionalities End-----//
+
+    //-----Tutor Functionalities Start-----//
+    //Get My Tuitions
+    app.get(
+      "/tutorApplication/:email",
+      verifyJWTToken,
+      verifyTutor,
+      async (req, res) => {
+        const email = req.params.email;
+        console.log("email", email);
+        const result = await tutorApplicationCollection
+          .find({ Email: email.toLowerCase() || email.toUpperCase() })
+          .toArray();
+
+        res.send({ result });
+      }
+    );
+
+    //Apply for tuition
+    app.post(
+      "/tutorApplication",
+      verifyJWTToken,
+      verifyTutor,
+      async (req, res) => {
+        const data = req.body;
+        const result = await tutorApplicationCollection.insertOne(data);
+
+        res.send({
+          success: true,
+          result,
+        });
+      }
+    );
+
+    // Update My-Application Info by ID
+    app.put(
+      "/tutorApplication/:id",
+      verifyJWTToken,
+      verifyTutor,
+      async (req, res) => {
+        const id = req.params.id;
+
+        const updatedData = JSON.parse(
+          JSON.stringify({
+            Qualification: req.body.Qualification,
+            Experience: req.body.Experience,
+            Expected_Salary: req.body.Expected_Salary,
+          })
+        );
+
+        const result = await tutorApplicationCollection.findOneAndUpdate(
+          { _id: new ObjectId(id) },
+          { $set: updatedData },
+          { returnDocument: "after" }
+        );
+
+        return res.send({
+          success: true,
+          message: "Your Application info updated successfully",
+          updatedInfo: result.value,
+        });
+      }
+    );
+
+    //Delete My Application
+    app.delete(
+      "/tutorApplication/:id",
+      verifyJWTToken,
+      verifyTutor,
+      async (req, res) => {
+        const { id } = req.params;
+        const objectId = new ObjectId(id);
+
+        const result = await tutorApplicationCollection.deleteOne({
+          _id: objectId,
+        });
+
+        res.send({
+          success: true,
+          result,
+        });
+      }
+    );
+
+    //Tutor's Revenue History
+    app.get(
+      "/tutorRevenue/:email",
+      verifyJWTToken,
+      verifyTutor,
+      async (req, res) => {
+        const email = req.params.email;
+        console.log("email", email);
+        const result = await paymentHistory
+          .find({ tutorEmail: email.toLowerCase() || email.toUpperCase() })
+          .toArray();
+
+        if (result.length === 0) {
+          return res.status(404).send({ message: "No result found" });
+        }
+
+        res.send({ result });
+      }
+    );
+    //-----Tutor Functionalities End-----//
+
     // Send a ping to confirm a successful connection
-    await client.db("admin").command({ ping: 1 });
+    //await client.db("admin").command({ ping: 1 });
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
     );
   } finally {
     // Ensures that the client will close when you finish/error
-    // await client.close();
+    //await client.close();
   }
 }
 run().catch(console.dir);
 
 app.get("/", (req, res) => {
-  res.send("Hello World!");
+  res.send("Hello gWorld");
 });
 
 app.listen(port, () => {
-  console.log(`Example app listening at http://localhost:${port}`);
+  console.log(`The Server is Running on port ${port}`);
 });
