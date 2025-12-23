@@ -9,6 +9,18 @@ const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 app.use(cors());
 app.use(express.json());
 
+// const serviceAccount = require("./firebase-admin-key.json");
+
+const decoded = Buffer.from(process.env.FB_SERVICE_KEY, "base64").toString(
+  "utf8"
+);
+const serviceAccount = JSON.parse(decoded);
+
+const admin = require("firebase-admin");
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount),
+});
+
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.n1ywsso.mongodb.net/?appName=Cluster0`;
 
@@ -275,7 +287,11 @@ async function run() {
 
     //Dynamic-Tuition Post
     app.get("/dynamicTuitionPost", async (req, res) => {
-      const result = await tuitionPostCollection.find({Status: "Approved"}).limit(6).sort({Date: -1}).toArray();
+      const result = await tuitionPostCollection
+        .find({ Status: "Approved" })
+        .limit(6)
+        .sort({ Date: -1 })
+        .toArray();
       res.send(result);
     });
 
@@ -633,20 +649,52 @@ async function run() {
     );
 
     //Apply for tuition
+    // app.post(
+    //   "/tutorApplication",
+    //   verifyJWTToken,
+    //   verifyTutor,
+    //   async (req, res) => {
+    //     const data = req.body;
+    //     const result = await tutorApplicationCollection.insertOne(data);
+
+    //     res.send({
+    //       success: true,
+    //       result,
+    //     });
+    //   }
+    // );
+    // Apply for tuition
     app.post(
       "/tutorApplication",
       verifyJWTToken,
       verifyTutor,
       async (req, res) => {
         const data = req.body;
-        const result = await tutorApplicationCollection.insertOne(data);
 
-        res.send({
-          success: true,
-          result,
-        });
+        const tutorData = {
+          ...data,
+          tutorID: data._id || data.tutorID, 
+          Status: "Pending",
+          appliedTime: new Date(),
+        };
+
+        const result = await tutorApplicationCollection.insertOne(tutorData);
+
+        res.send({ success: true, result });
       }
     );
+
+    // Get user by ID (for TutorDetails)
+    app.get("/userById/:id", async (req, res) => {
+      const id = req.params.id;
+      try {
+        const user = await userCollection.findOne({ _id: new ObjectId(id) });
+        if (!user) return res.status(404).send({ message: "Tutor not found" });
+        res.send({ success: true, user });
+      } catch (err) {
+        res.status(500).send({ message: err.message });
+      }
+    });
 
     // Update My-Application Info by ID
     app.put(
@@ -721,9 +769,9 @@ async function run() {
 
     // Send a ping to confirm a successful connection
     //await client.db("admin").command({ ping: 1 });
-    console.log(
-      "Pinged your deployment. You successfully connected to MongoDB!"
-    );
+    // console.log(
+    //   "Pinged your deployment. You successfully connected to MongoDB!"
+    // );
   } finally {
     // Ensures that the client will close when you finish/error
     //await client.close();
@@ -732,7 +780,7 @@ async function run() {
 run().catch(console.dir);
 
 app.get("/", (req, res) => {
-  res.send("Hello gWorld");
+  res.send("Hello World");
 });
 
 app.listen(port, () => {
