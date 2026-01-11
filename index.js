@@ -2,12 +2,37 @@ const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
 const app = express();
-const port = 3000;
+const port = process.env.PORT || 3000;
 const jwt = require("jsonwebtoken");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 
-app.use(cors());
-app.use(express.json());
+// Enhanced CORS configuration
+app.use(cors({
+  origin: process.env.CLIENT_URL || "*",
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"]
+}));
+
+// Body parser with size limit
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+
+// Security Headers Middleware
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  next();
+});
+
+// Request logging middleware (production-friendly)
+app.use((req, res, next) => {
+  if (process.env.NODE_ENV !== "production") {
+    console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+  }
+  next();
+});
 
 // const serviceAccount = require("./firebase-admin-key.json");
 
@@ -32,26 +57,78 @@ const client = new MongoClient(uri, {
   },
 });
 
+// Utility Functions
+const isValidObjectId = (id) => {
+  return ObjectId.isValid(id) && String(new ObjectId(id)) === id;
+};
+
+const isValidEmail = (email) => {
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  return emailRegex.test(email);
+};
+
+// Error Handler Middleware
+const errorHandler = (err, req, res, next) => {
+  console.error("Error:", err);
+  
+  if (err.name === "ValidationError") {
+    return res.status(400).json({ 
+      success: false, 
+      message: "Validation error", 
+      error: err.message 
+    });
+  }
+  
+  if (err.name === "MongoServerError" && err.code === 11000) {
+    return res.status(409).json({ 
+      success: false, 
+      message: "Duplicate entry found" 
+    });
+  }
+  
+  res.status(500).json({ 
+    success: false, 
+    message: "Internal server error",
+    error: process.env.NODE_ENV === "development" ? err.message : undefined
+  });
+};
+
 //Middleware
 //Verify JWT Token
 const verifyJWTToken = (req, res, next) => {
-  const authorization = req.headers.authorization;
-  console.log("Auth: ", authorization);
-  if (!authorization) {
-    return res.status(401).send({ message: "Unauthorized Access" });
-  }
-  const token = authorization.split(" ")[1];
-  if (!token) {
-    return res.status(401).send({ message: "Unauthorized Access" });
-  }
-
-  jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
-    if (err) {
-      return res.status(401).send({ message: "Unauthorized Access" });
+  try {
+    const authorization = req.headers.authorization;
+    if (!authorization) {
+      return res.status(401).json({ 
+        success: false,
+        message: "Unauthorized Access - No token provided" 
+      });
     }
-    req.user = decoded;
-    next();
-  });
+    
+    const token = authorization.split(" ")[1];
+    if (!token) {
+      return res.status(401).json({ 
+        success: false,
+        message: "Unauthorized Access - Invalid token format" 
+      });
+    }
+
+    jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
+      if (err) {
+        return res.status(401).json({ 
+          success: false,
+          message: "Unauthorized Access - Invalid or expired token" 
+        });
+      }
+      req.user = decoded;
+      next();
+    });
+  } catch (error) {
+    return res.status(401).json({ 
+      success: false,
+      message: "Unauthorized Access" 
+    });
+  }
 };
 
 async function run() {
@@ -84,66 +161,169 @@ async function run() {
     // Role Based Middleware
     //Admin
     const verifyADMIN = async (req, res, next) => {
-      const email = req.user.email;
-      const user = await userCollection.findOne({ email });
-      console.log("email:", email);
-      console.log("User:", user);
-      if (user?.role !== "admin")
-        return res.send({
-          message:
-            "You have no permission to access this page. Only Admin has the access",
-        });
+      try {
+        const email = req.user?.email;
+        if (!email) {
+          return res.status(401).json({
+            success: false,
+            message: "Unauthorized - No email found in token"
+          });
+        }
 
-      next();
+        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        if (!user) {
+          return res.status(404).json({
+            success: false,
+            message: "User not found"
+          });
+        }
+
+        if (user.role !== "admin") {
+          return res.status(403).json({
+            success: false,
+            message: "Forbidden - Admin access required"
+          });
+        }
+
+        req.userRole = user.role;
+        next();
+      } catch (error) {
+        return res.status(500).json({
+          success: false,
+          message: "Error verifying admin access"
+        });
+      }
     };
 
     //Student
     const verifyStudent = async (req, res, next) => {
-      const email = req.user.email;
-      const user = await userCollection.findOne({ email });
-      console.log("email:", email);
-      console.log("User:", user);
-      if (user?.role !== "student")
-        return res.send({
-          message:
-            "You have no permission to access this page. Only Student has the access",
-        });
+      try {
+        const email = req.user?.email;
+        if (!email) {
+          return res.status(401).json({
+            success: false,
+            message: "Unauthorized - No email found in token"
+          });
+        }
 
-      next();
+        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        if (!user) {
+          return res.status(404).json({
+            success: false,
+            message: "User not found"
+          });
+        }
+
+        if (user.role !== "student") {
+          return res.status(403).json({
+            success: false,
+            message: "Forbidden - Student access required"
+          });
+        }
+
+        req.userRole = user.role;
+        next();
+      } catch (error) {
+        return res.status(500).json({
+          success: false,
+          message: "Error verifying student access"
+        });
+      }
     };
 
     //Tutor
     const verifyTutor = async (req, res, next) => {
-      const email = req.user.email;
-      const user = await userCollection.findOne({ email });
-      console.log("email:", email);
-      console.log("User:", user);
-      if (user?.role !== "tutor")
-        return res.send({
-          message:
-            "You have no permission to access this page. Only Tutor has the access",
-        });
+      try {
+        const email = req.user?.email;
+        if (!email) {
+          return res.status(401).json({
+            success: false,
+            message: "Unauthorized - No email found in token"
+          });
+        }
 
-      next();
+        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        if (!user) {
+          return res.status(404).json({
+            success: false,
+            message: "User not found"
+          });
+        }
+
+        if (user.role !== "tutor") {
+          return res.status(403).json({
+            success: false,
+            message: "Forbidden - Tutor access required"
+          });
+        }
+
+        req.userRole = user.role;
+        next();
+      } catch (error) {
+        return res.status(500).json({
+          success: false,
+          message: "Error verifying tutor access"
+        });
+      }
     };
 
     // ------------\\
     //Add Users
     app.post("/users", async (req, res) => {
-      const user = req.body;
-      const email = user.email;
-      const existUser = await userCollection.findOne({ email });
+      try {
+        const user = req.body;
+        const email = user?.email?.toLowerCase().trim();
 
-      if (existUser) {
-        return res.send({ message: "User already exsist" });
+        // Validation
+        if (!email || !isValidEmail(email)) {
+          return res.status(400).json({
+            success: false,
+            message: "Valid email is required"
+          });
+        }
+
+        if (!user.name || user.name.trim().length < 2) {
+          return res.status(400).json({
+            success: false,
+            message: "Name must be at least 2 characters long"
+          });
+        }
+
+        if (!user.role || !["student", "tutor", "admin"].includes(user.role)) {
+          return res.status(400).json({
+            success: false,
+            message: "Valid role is required (student, tutor, or admin)"
+          });
+        }
+
+        const existUser = await userCollection.findOne({ email });
+        if (existUser) {
+          return res.status(409).json({
+            success: false,
+            message: "User already exists"
+          });
+        }
+
+        // Normalize email
+        user.email = email;
+        user.createdAt = new Date();
+        user.updatedAt = new Date();
+
+        const result = await userCollection.insertOne(user);
+        res.status(201).json({
+          success: true,
+          message: "User created successfully",
+          result: {
+            insertedId: result.insertedId
+          }
+        });
+      } catch (error) {
+        console.error("Error creating user:", error);
+        res.status(500).json({
+          success: false,
+          message: "Error creating user"
+        });
       }
-
-      const result = await userCollection.insertOne(user);
-
-      res.send({
-        success: true,
-        result,
-      });
     });
 
     //Get user role
@@ -202,79 +382,124 @@ async function run() {
 
     //Get all tuitions
     app.get("/allTuitions", async (req, res) => {
-      const {
-        grade,
-        subject,
-        location,
-        limit = 0,
-        skip = 0,
-        sort = "budget_desc",
-        search = "",
-      } = req.query;
+      try {
+        const {
+          grade,
+          subject,
+          location,
+          limit = 20,
+          skip = 0,
+          sort = "date_desc",
+          search = "",
+        } = req.query;
 
-      //Sort
-      let sortQuery = {};
+        // Validate and sanitize inputs
+        const limitNum = Math.min(Number(limit) || 20, 100); // Max 100 items
+        const skipNum = Math.max(Number(skip) || 0, 0);
 
-      if (sort === "budget_desc") {
-        sortQuery = { Budget: -1 };
-      } else if (sort === "budget_asc") {
-        sortQuery = { Budget: 1 };
-      } else if (sort === "date_desc") {
-        sortQuery = { Date: -1 };
-      } else {
-        sortQuery = { Date: 1 };
+        //Sort
+        let sortQuery = {};
+        const validSorts = ["budget_desc", "budget_asc", "date_desc", "date_asc"];
+        const sortType = validSorts.includes(sort) ? sort : "date_desc";
+
+        if (sortType === "budget_desc") {
+          sortQuery = { Budget: -1 };
+        } else if (sortType === "budget_asc") {
+          sortQuery = { Budget: 1 };
+        } else if (sortType === "date_desc") {
+          sortQuery = { Date: -1 };
+        } else {
+          sortQuery = { Date: 1 };
+        }
+
+        //Filter
+        const filterQuery = {
+          Status: "Approved"
+        };
+
+        // Search across multiple fields
+        if (search && search.trim()) {
+          filterQuery.$or = [
+            { Class: { $regex: search.trim(), $options: "i" } },
+            { Location: { $regex: search.trim(), $options: "i" } },
+            { Subjects: { $regex: search.trim(), $options: "i" } },
+            { Description: { $regex: search.trim(), $options: "i" } }
+          ];
+        }
+
+        if (grade) {
+          filterQuery.Class = grade;
+        }
+
+        if (subject) {
+          filterQuery.Subjects = { $regex: subject.trim(), $options: "i" };
+        }
+
+        if (location) {
+          filterQuery.Location = { $regex: location.trim(), $options: "i" };
+        }
+
+        const [result, count] = await Promise.all([
+          tuitionPostCollection
+            .find(filterQuery)
+            .sort(sortQuery)
+            .limit(limitNum)
+            .skip(skipNum)
+            .toArray(),
+          tuitionPostCollection.countDocuments(filterQuery)
+        ]);
+
+        res.json({
+          success: true,
+          result,
+          total: count,
+          limit: limitNum,
+          skip: skipNum,
+          hasMore: skipNum + limitNum < count
+        });
+      } catch (error) {
+        console.error("Error fetching tuitions:", error);
+        res.status(500).json({
+          success: false,
+          message: "Error fetching tuitions"
+        });
       }
-
-      //Filter
-      const filterQuery = {
-        $or: [
-          { Class: { $regex: search, $options: "i" } },
-          { Location: { $regex: search, $options: "i" } },
-          { Subjects: { $regex: search, $options: "i" } },
-        ],
-      };
-
-      if (grade) {
-        filterQuery.Class = grade;
-      }
-
-      if (subject) {
-        filterQuery.Subjects = { $regex: subject, $options: "i" };
-      }
-
-      if (location) {
-        filterQuery.Location = location;
-      }
-
-      const result = await tuitionPostCollection
-        .find({
-          ...filterQuery,
-          Status: "Approved",
-        })
-        .sort(sortQuery)
-        .limit(Number(limit))
-        .skip(Number(skip))
-        .toArray();
-
-      const count = await tuitionPostCollection.countDocuments({
-        ...filterQuery,
-        Status: "Approved",
-      });
-
-      res.send({ result, total: count });
     });
 
     //Get a specific tuition by ID
     app.get("/allTuitions/:id", async (req, res) => {
-      const { id } = req.params;
-      const result = await tuitionPostCollection.findOne({
-        _id: new ObjectId(id),
-      });
+      try {
+        const { id } = req.params;
+        
+        if (!isValidObjectId(id)) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid tuition ID format"
+          });
+        }
 
-      res.send({
-        success: true,
-        result,
-      });
+        const result = await tuitionPostCollection.findOne({
+          _id: new ObjectId(id),
+        });
+
+        if (!result) {
+          return res.status(404).json({
+            success: false,
+            message: "Tuition not found"
+          });
+        }
+
+        res.json({
+          success: true,
+          result,
+        });
+      } catch (error) {
+        console.error("Error fetching tuition:", error);
+        res.status(500).json({
+          success: false,
+          message: "Error fetching tuition"
+        });
+      }
     });
 
     //All-Tutor
@@ -779,10 +1004,39 @@ async function run() {
 }
 run().catch(console.dir);
 
+// Health check endpoint
 app.get("/", (req, res) => {
-  res.send("Hello World");
+  res.json({
+    success: true,
+    message: "eTuitionBD API Server",
+    version: "1.0.0",
+    status: "running"
+  });
+});
+
+// 404 handler
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: "Route not found"
+  });
+});
+
+// Error handler middleware (must be last)
+app.use(errorHandler);
+
+// Graceful shutdown
+process.on("SIGTERM", () => {
+  console.log("SIGTERM signal received: closing HTTP server");
+  process.exit(0);
+});
+
+process.on("SIGINT", () => {
+  console.log("SIGINT signal received: closing HTTP server");
+  process.exit(0);
 });
 
 app.listen(port, () => {
-  console.log(`The Server is Running on port ${port}`);
+  console.log(`🚀 eTuitionBD Server is running on port ${port}`);
+  console.log(`📊 Environment: ${process.env.NODE_ENV || "development"}`);
 });
