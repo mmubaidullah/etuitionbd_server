@@ -7,12 +7,14 @@ const jwt = require("jsonwebtoken");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 
 // Enhanced CORS configuration
-app.use(cors({
-  origin: process.env.CLIENT_URL || "*",
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"]
-}));
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || "*",
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 
 // Body parser with size limit
 app.use(express.json({ limit: "10mb" }));
@@ -70,26 +72,26 @@ const isValidEmail = (email) => {
 // Error Handler Middleware
 const errorHandler = (err, req, res, next) => {
   console.error("Error:", err);
-  
+
   if (err.name === "ValidationError") {
-    return res.status(400).json({ 
-      success: false, 
-      message: "Validation error", 
-      error: err.message 
+    return res.status(400).json({
+      success: false,
+      message: "Validation error",
+      error: err.message,
     });
   }
-  
+
   if (err.name === "MongoServerError" && err.code === 11000) {
-    return res.status(409).json({ 
-      success: false, 
-      message: "Duplicate entry found" 
+    return res.status(409).json({
+      success: false,
+      message: "Duplicate entry found",
     });
   }
-  
-  res.status(500).json({ 
-    success: false, 
+
+  res.status(500).json({
+    success: false,
     message: "Internal server error",
-    error: process.env.NODE_ENV === "development" ? err.message : undefined
+    error: process.env.NODE_ENV === "development" ? err.message : undefined,
   });
 };
 
@@ -99,34 +101,34 @@ const verifyJWTToken = (req, res, next) => {
   try {
     const authorization = req.headers.authorization;
     if (!authorization) {
-      return res.status(401).json({ 
+      return res.status(401).json({
         success: false,
-        message: "Unauthorized Access - No token provided" 
+        message: "Unauthorized Access - No token provided",
       });
     }
-    
+
     const token = authorization.split(" ")[1];
     if (!token) {
-      return res.status(401).json({ 
+      return res.status(401).json({
         success: false,
-        message: "Unauthorized Access - Invalid token format" 
+        message: "Unauthorized Access - Invalid token format",
       });
     }
 
     jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
       if (err) {
-        return res.status(401).json({ 
+        return res.status(401).json({
           success: false,
-          message: "Unauthorized Access - Invalid or expired token" 
+          message: "Unauthorized Access - Invalid or expired token",
         });
       }
       req.user = decoded;
       next();
     });
   } catch (error) {
-    return res.status(401).json({ 
+    return res.status(401).json({
       success: false,
-      message: "Unauthorized Access" 
+      message: "Unauthorized Access",
     });
   }
 };
@@ -144,6 +146,7 @@ async function run() {
       "Tutor_Application_Post"
     );
     const paymentHistory = dataBase.collection("Payment_History");
+    const reviewCollection = dataBase.collection("reviews");
 
     //JWT API's
     app.post("/getToken", (req, res) => {
@@ -166,22 +169,24 @@ async function run() {
         if (!email) {
           return res.status(401).json({
             success: false,
-            message: "Unauthorized - No email found in token"
+            message: "Unauthorized - No email found in token",
           });
         }
 
-        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        const user = await userCollection.findOne({
+          email: email.toLowerCase(),
+        });
         if (!user) {
           return res.status(404).json({
             success: false,
-            message: "User not found"
+            message: "User not found",
           });
         }
 
         if (user.role !== "admin") {
           return res.status(403).json({
             success: false,
-            message: "Forbidden - Admin access required"
+            message: "Forbidden - Admin access required",
           });
         }
 
@@ -190,10 +195,138 @@ async function run() {
       } catch (error) {
         return res.status(500).json({
           success: false,
-          message: "Error verifying admin access"
+          message: "Error verifying admin access",
         });
       }
     };
+
+    // ৩. ডাইনামিক API তৈরি করুন (Stats এর জন্য)
+    app.get("/home-stats", async (req, res) => {
+      try {
+        const verifiedTutors = await userCollection.countDocuments({
+          role: "tutor",
+        });
+        const activeStudents = await userCollection.countDocuments({
+          role: "student",
+        });
+        const totalPosts = await tuitionPostCollection.countDocuments();
+
+        // হ্যাপি স্টুডেন্টস লজিক
+        const happyStudents = activeStudents;
+
+        res.send([
+          { label: "Verified Tutors", value: verifiedTutors, suffix: "+" },
+          { label: "Active Students", value: activeStudents, suffix: "+" },
+          { label: "Total Posts", value: totalPosts, suffix: "+" },
+          { label: "Happy Students", value: happyStudents, suffix: "+" },
+        ]);
+      } catch (error) {
+        console.error("Stats Error Detail:", error);
+        res.status(500).send({ message: "Error", detail: error.message });
+      }
+    });
+
+    // সব রিভিউ পাওয়ার ডাইনামিক এপিআই
+    app.get("/reviews", async (req, res) => {
+      try {
+        // ১. রিভিউ কালেকশন থেকে সব ডাটা খোঁজা
+        // .sort({ _id: -1 }) দেওয়া হয়েছে যাতে নতুন রিভিউগুলো আগে দেখায়
+        const result = await reviewCollection
+          .find()
+          .sort({ _id: -1 })
+          .toArray();
+
+        // ২. ডাটাবেজ থেকে পাওয়া আসল ডাটা পাঠানো
+        res.send(result);
+      } catch (error) {
+        console.error("Error fetching reviews:", error);
+        res
+          .status(500)
+          .send({ message: "Failed to fetch reviews from database" });
+      }
+    });
+
+    app.get("/popular-subjects", async (req, res) => {
+      try {
+        const popularSubjects = await tutorApplicationCollection
+          .aggregate([
+            {
+              // ১. শুধু সেই ডকুমেন্টগুলো নিন যেগুলোতে 'Subjects' ফিল্ডটি আছে এবং খালি নয়
+              $match: {
+                Subjects: { $exists: true, $ne: null, $ne: "" },
+              },
+            },
+            {
+              // ২. সাবজেক্টের নাম অনুযায়ী গ্রুপ করে টিউটর সংখ্যা গণনা করা
+              $group: {
+                _id: "$Subjects",
+                tutorCount: { $sum: 1 },
+              },
+            },
+            {
+              // ৩. যে সাবজেক্টে টিউটর বেশি সেটি উপরে থাকবে (Descending Order)
+              $sort: { tutorCount: -1 },
+            },
+            {
+              // ৪. আপনার সাতটি সাবজেক্টের মধ্যে থেকে শুধু সেরা ৪টি নেওয়া হবে
+              $limit: 4,
+            },
+            {
+              // ৫. আউটপুট ফরম্যাট সাজানো
+              $project: {
+                _id: 0,
+                name: "$_id",
+                count: "$tutorCount",
+              },
+            },
+          ])
+          .toArray();
+
+        // সাবজেক্ট অনুযায়ী আইকন ম্যাপিং (আপনার ৭টি সাবজেক্টের নাম এখানে যোগ করে নিন)
+        const icons = {
+          Science: "https://cdn-icons-png.flaticon.com/512/3067/3067451.png",
+          Bangla: "https://cdn-icons-png.flaticon.com/512/3898/3898082.png",
+          Physics: "https://cdn-icons-png.flaticon.com/512/3114/3114770.png",
+          English: "https://cdn-icons-png.flaticon.com/512/2996/2996155.png",
+          Mathematics:
+            "https://cdn-icons-png.flaticon.com/512/2103/2103633.png",
+          Chemistry: "https://cdn-icons-png.flaticon.com/512/2917/2917034.png",
+          Biology: "https://cdn-icons-png.flaticon.com/512/2917/2917056.png",
+        };
+
+        const finalResult = popularSubjects.map((sub) => ({
+          ...sub,
+          iconUrl:
+            icons[sub.name] ||
+            "https://cdn-icons-png.flaticon.com/512/3306/3306611.png",
+        }));
+
+        res.send(finalResult);
+      } catch (error) {
+        console.error("Aggregation Error:", error);
+        res.status(500).send({ message: "Internal Server Error" });
+      }
+    });
+
+    app.get("/users/count/student", async (req, res) => {
+      try {
+        const count = await userCollection.countDocuments({ role: "student" });
+        res.send({ count });
+      } catch (error) {
+        console.error("Student count error:", error);
+        res.status(500).send({ message: "Server error" });
+      }
+    });
+
+    app.get("/users/count/tutor", async (req, res) => {
+      try {
+        const count = await userCollection.countDocuments({ role: "tutor" });
+        res.send({ count });
+      } catch (error) {
+        console.error("Tutor count error:", error);
+        res.status(500).send({ message: "Server error" });
+      }
+    });
 
     //Student
     const verifyStudent = async (req, res, next) => {
@@ -202,22 +335,24 @@ async function run() {
         if (!email) {
           return res.status(401).json({
             success: false,
-            message: "Unauthorized - No email found in token"
+            message: "Unauthorized - No email found in token",
           });
         }
 
-        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        const user = await userCollection.findOne({
+          email: email.toLowerCase(),
+        });
         if (!user) {
           return res.status(404).json({
             success: false,
-            message: "User not found"
+            message: "User not found",
           });
         }
 
         if (user.role !== "student") {
           return res.status(403).json({
             success: false,
-            message: "Forbidden - Student access required"
+            message: "Forbidden - Student access required",
           });
         }
 
@@ -226,7 +361,7 @@ async function run() {
       } catch (error) {
         return res.status(500).json({
           success: false,
-          message: "Error verifying student access"
+          message: "Error verifying student access",
         });
       }
     };
@@ -238,22 +373,24 @@ async function run() {
         if (!email) {
           return res.status(401).json({
             success: false,
-            message: "Unauthorized - No email found in token"
+            message: "Unauthorized - No email found in token",
           });
         }
 
-        const user = await userCollection.findOne({ email: email.toLowerCase() });
+        const user = await userCollection.findOne({
+          email: email.toLowerCase(),
+        });
         if (!user) {
           return res.status(404).json({
             success: false,
-            message: "User not found"
+            message: "User not found",
           });
         }
 
         if (user.role !== "tutor") {
           return res.status(403).json({
             success: false,
-            message: "Forbidden - Tutor access required"
+            message: "Forbidden - Tutor access required",
           });
         }
 
@@ -262,7 +399,7 @@ async function run() {
       } catch (error) {
         return res.status(500).json({
           success: false,
-          message: "Error verifying tutor access"
+          message: "Error verifying tutor access",
         });
       }
     };
@@ -270,61 +407,43 @@ async function run() {
     // ------------\\
     //Add Users
     app.post("/users", async (req, res) => {
-      try {
-        const user = req.body;
-        const email = user?.email?.toLowerCase().trim();
+  try {
+    const user = req.body;
+    const email = user?.email?.toLowerCase().trim();
 
-        // Validation
-        if (!email || !isValidEmail(email)) {
-          return res.status(400).json({
-            success: false,
-            message: "Valid email is required"
-          });
-        }
+    // Validation
+    if (!email || !isValidEmail(email)) {
+      return res.status(400).json({ success: false, message: "Valid email is required" });
+    }
 
-        if (!user.name || user.name.trim().length < 2) {
-          return res.status(400).json({
-            success: false,
-            message: "Name must be at least 2 characters long"
-          });
-        }
-
-        if (!user.role || !["student", "tutor", "admin"].includes(user.role)) {
-          return res.status(400).json({
-            success: false,
-            message: "Valid role is required (student, tutor, or admin)"
-          });
-        }
-
-        const existUser = await userCollection.findOne({ email });
-        if (existUser) {
-          return res.status(409).json({
-            success: false,
-            message: "User already exists"
-          });
-        }
-
-        // Normalize email
-        user.email = email;
-        user.createdAt = new Date();
-        user.updatedAt = new Date();
-
-        const result = await userCollection.insertOne(user);
-        res.status(201).json({
-          success: true,
-          message: "User created successfully",
-          result: {
-            insertedId: result.insertedId
-          }
-        });
-      } catch (error) {
-        console.error("Error creating user:", error);
-        res.status(500).json({
-          success: false,
-          message: "Error creating user"
-        });
+    // Google Login বা সোশ্যাল লগইনের জন্য Upsert লজিক
+    const filter = { email: email };
+    const options = { upsert: true }; // ইউজার না থাকলে তৈরি করবে, থাকলে আপডেট করবে
+    
+    const updateDoc = {
+      $set: {
+        name: user.name,
+        role: user.role || "student",
+        Image_URL: user.Image_URL,
+        updatedAt: new Date()
+      },
+      $setOnInsert: {
+        createdAt: new Date() // শুধুমাত্র নতুন ইউজারের ক্ষেত্রে এটি যোগ হবে
       }
+    };
+
+    const result = await userCollection.updateOne(filter, updateDoc, options);
+
+    res.status(200).json({
+      success: true,
+      message: result.upsertedCount > 0 ? "User created" : "User logged in",
+      result
     });
+  } catch (error) {
+    console.error("Error creating/updating user:", error);
+    res.status(500).json({ success: false, message: "Server error" });
+  }
+});
 
     //Get user role
     app.get("/users/role/:email", verifyJWTToken, async (req, res) => {
@@ -399,7 +518,12 @@ async function run() {
 
         //Sort
         let sortQuery = {};
-        const validSorts = ["budget_desc", "budget_asc", "date_desc", "date_asc"];
+        const validSorts = [
+          "budget_desc",
+          "budget_asc",
+          "date_desc",
+          "date_asc",
+        ];
         const sortType = validSorts.includes(sort) ? sort : "date_desc";
 
         if (sortType === "budget_desc") {
@@ -414,7 +538,7 @@ async function run() {
 
         //Filter
         const filterQuery = {
-          Status: "Approved"
+          Status: "Approved",
         };
 
         // Search across multiple fields
@@ -423,7 +547,7 @@ async function run() {
             { Class: { $regex: search.trim(), $options: "i" } },
             { Location: { $regex: search.trim(), $options: "i" } },
             { Subjects: { $regex: search.trim(), $options: "i" } },
-            { Description: { $regex: search.trim(), $options: "i" } }
+            { Description: { $regex: search.trim(), $options: "i" } },
           ];
         }
 
@@ -446,7 +570,7 @@ async function run() {
             .limit(limitNum)
             .skip(skipNum)
             .toArray(),
-          tuitionPostCollection.countDocuments(filterQuery)
+          tuitionPostCollection.countDocuments(filterQuery),
         ]);
 
         res.json({
@@ -455,13 +579,13 @@ async function run() {
           total: count,
           limit: limitNum,
           skip: skipNum,
-          hasMore: skipNum + limitNum < count
+          hasMore: skipNum + limitNum < count,
         });
       } catch (error) {
         console.error("Error fetching tuitions:", error);
         res.status(500).json({
           success: false,
-          message: "Error fetching tuitions"
+          message: "Error fetching tuitions",
         });
       }
     });
@@ -470,11 +594,11 @@ async function run() {
     app.get("/allTuitions/:id", async (req, res) => {
       try {
         const { id } = req.params;
-        
+
         if (!isValidObjectId(id)) {
           return res.status(400).json({
             success: false,
-            message: "Invalid tuition ID format"
+            message: "Invalid tuition ID format",
           });
         }
 
@@ -485,7 +609,7 @@ async function run() {
         if (!result) {
           return res.status(404).json({
             success: false,
-            message: "Tuition not found"
+            message: "Tuition not found",
           });
         }
 
@@ -497,7 +621,7 @@ async function run() {
         console.error("Error fetching tuition:", error);
         res.status(500).json({
           success: false,
-          message: "Error fetching tuition"
+          message: "Error fetching tuition",
         });
       }
     });
@@ -634,6 +758,59 @@ async function run() {
     );
     //-----Admin Functionalities End-----//
 
+    // রিভিউ সেভ করার এপিআই
+    app.post("/add-review", async (req, res) => {
+      const review = req.body;
+      const userEmail = review.email;
+
+      try {
+        // ১. চেক করুন এই ইমেইল দিয়ে আগে কোনো রিভিউ করা হয়েছে কি না
+        const existingReview = await reviewCollection.findOne({
+          email: userEmail,
+        });
+
+        if (existingReview) {
+          return res.status(400).send({
+            success: false,
+            message:
+              "You have already submitted a review. One user can only submit one review.",
+          });
+        }
+
+        // ২. যদি আগে রিভিউ না থাকে তবেই নতুন রিভিউ সেভ হবে
+        const result = await reviewCollection.insertOne(review);
+        res.send({ success: true, ...result });
+      } catch (error) {
+        console.error("Error saving review:", error);
+        res
+          .status(500)
+          .send({ success: false, message: "Internal Server Error" });
+      }
+    });
+
+    // ইউজারের ইমেইল অনুযায়ী তার আগের রিভিউটি খুঁজে বের করার API
+    app.get("/my-review/:email", async (req, res) => {
+      const email = req.params.email;
+      const query = { email: email };
+      const result = await reviewCollection.findOne(query);
+      res.send(result);
+    });
+
+    // রিভিউ আপডেট বা এডিট করার API
+    app.put("/update-review/:email", async (req, res) => {
+      const email = req.params.email;
+      const updatedData = req.body;
+      const filter = { email: email };
+      const updateDoc = {
+        $set: {
+          review: updatedData.review,
+          rating: updatedData.rating,
+          date: new Date(),
+        },
+      };
+      const result = await reviewCollection.updateOne(filter, updateDoc);
+      res.send(result);
+    });
     //-----Student Functionalities Start-----//
     //Get My Tuitions
     app.get(
@@ -873,22 +1050,6 @@ async function run() {
       }
     );
 
-    //Apply for tuition
-    // app.post(
-    //   "/tutorApplication",
-    //   verifyJWTToken,
-    //   verifyTutor,
-    //   async (req, res) => {
-    //     const data = req.body;
-    //     const result = await tutorApplicationCollection.insertOne(data);
-
-    //     res.send({
-    //       success: true,
-    //       result,
-    //     });
-    //   }
-    // );
-    // Apply for tuition
     app.post(
       "/tutorApplication",
       verifyJWTToken,
@@ -898,7 +1059,7 @@ async function run() {
 
         const tutorData = {
           ...data,
-          tutorID: data._id || data.tutorID, 
+          tutorID: data._id || data.tutorID,
           Status: "Pending",
           appliedTime: new Date(),
         };
@@ -991,15 +1152,7 @@ async function run() {
       }
     );
     //-----Tutor Functionalities End-----//
-
-    // Send a ping to confirm a successful connection
-    //await client.db("admin").command({ ping: 1 });
-    // console.log(
-    //   "Pinged your deployment. You successfully connected to MongoDB!"
-    // );
   } finally {
-    // Ensures that the client will close when you finish/error
-    //await client.close();
   }
 }
 run().catch(console.dir);
@@ -1010,7 +1163,7 @@ app.get("/", (req, res) => {
     success: true,
     message: "eTuitionBD API Server",
     version: "1.0.0",
-    status: "running"
+    status: "running",
   });
 });
 
@@ -1018,7 +1171,7 @@ app.get("/", (req, res) => {
 app.use((req, res) => {
   res.status(404).json({
     success: false,
-    message: "Route not found"
+    message: "Route not found",
   });
 });
 
