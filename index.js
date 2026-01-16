@@ -6,6 +6,33 @@ const port = process.env.PORT || 3000;
 const jwt = require("jsonwebtoken");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 
+// Rate Limiting Middleware (Basic - for production use express-rate-limit)
+const requestCounts = new Map();
+const rateLimit = (maxRequests = 100, windowMs = 60000) => {
+  return (req, res, next) => {
+    const ip = req.ip;
+    const now = Date.now();
+
+    if (!requestCounts.has(ip)) {
+      requestCounts.set(ip, []);
+    }
+
+    const requests = requestCounts.get(ip);
+    const recentRequests = requests.filter((time) => now - time < windowMs);
+
+    if (recentRequests.length >= maxRequests) {
+      return res.status(429).json({
+        success: false,
+        message: "Too many requests, please try again later",
+      });
+    }
+
+    recentRequests.push(now);
+    requestCounts.set(ip, recentRequests);
+    next();
+  };
+};
+
 // Enhanced CORS configuration
 app.use(
   cors({
@@ -20,11 +47,18 @@ app.use(
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
+// Apply rate limiting to all requests
+app.use(rateLimit(100, 60000)); // 100 requests per minute
+
 // Security Headers Middleware
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("X-XSS-Protection", "1; mode=block");
+  res.setHeader(
+    "Strict-Transport-Security",
+    "max-age=31536000; includeSubDomains"
+  );
   next();
 });
 
@@ -67,6 +101,21 @@ const isValidObjectId = (id) => {
 const isValidEmail = (email) => {
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   return emailRegex.test(email);
+};
+
+// Input Sanitization - Prevent MongoDB injection
+const sanitizeInput = (input) => {
+  if (typeof input !== "string") return input;
+  // Remove potentially dangerous characters
+  return input.replace(/[<>\"']/g, "").trim();
+};
+
+// Validate object IDs in params
+const validateObjectIdParam = (id) => {
+  if (!isValidObjectId(id)) {
+    throw new Error("Invalid ID format");
+  }
+  return new ObjectId(id);
 };
 
 // Error Handler Middleware
@@ -148,17 +197,44 @@ async function run() {
     const paymentHistory = dataBase.collection("Payment_History");
     const reviewCollection = dataBase.collection("reviews");
 
-    //JWT API's
+    //JWT API's - Generate token for authenticated users
     app.post("/getToken", (req, res) => {
       const user = req.body;
 
+      // Validate input
       if (!user || !user.email) {
-        return res.status(400).send({ message: "Invalid user data" });
+        return res.status(400).json({
+          success: false,
+          message: "Email is required",
+        });
       }
-      const token = jwt.sign({ email: user.email }, process.env.JWT_SECRET, {
-        expiresIn: "1h",
-      });
-      res.send({ token: token });
+
+      // Validate email format
+      if (!isValidEmail(user.email)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid email format",
+        });
+      }
+
+      try {
+        // Create JWT token with 1 hour expiry
+        const token = jwt.sign({ email: user.email }, process.env.JWT_SECRET, {
+          expiresIn: "1h",
+        });
+
+        res.json({
+          success: true,
+          token: token,
+          message: "Token generated successfully",
+        });
+      } catch (error) {
+        console.error("Token generation error:", error);
+        res.status(500).json({
+          success: false,
+          message: "Token generation failed",
+        });
+      }
     });
 
     // Role Based Middleware
@@ -405,45 +481,71 @@ async function run() {
     };
 
     // ------------\\
-    //Add Users
+    //Add Users - Handles both registration and social login
     app.post("/users", async (req, res) => {
-  try {
-    const user = req.body;
-    const email = user?.email?.toLowerCase().trim();
+      try {
+        const user = req.body;
+        const email = user?.email?.toLowerCase().trim();
 
-    // Validation
-    if (!email || !isValidEmail(email)) {
-      return res.status(400).json({ success: false, message: "Valid email is required" });
-    }
+        // Validation - Email is required
+        if (!email || !isValidEmail(email)) {
+          return res.status(400).json({
+            success: false,
+            message: "Valid email address is required",
+          });
+        }
 
-    // Google Login বা সোশ্যাল লগইনের জন্য Upsert লজিক
-    const filter = { email: email };
-    const options = { upsert: true }; // ইউজার না থাকলে তৈরি করবে, থাকলে আপডেট করবে
-    
-    const updateDoc = {
-      $set: {
-        name: user.name,
-        role: user.role || "student",
-        Image_URL: user.Image_URL,
-        updatedAt: new Date()
-      },
-      $setOnInsert: {
-        createdAt: new Date() // শুধুমাত্র নতুন ইউজারের ক্ষেত্রে এটি যোগ হবে
+        // Validate name
+        if (!user.name || user.name.trim().length < 2) {
+          return res.status(400).json({
+            success: false,
+            message: "Name must be at least 2 characters long",
+          });
+        }
+
+        // Prevent MongoDB injection - sanitize role
+        const validRoles = ["student", "tutor", "admin"];
+        const userRole = validRoles.includes(user.role) ? user.role : "student";
+
+        // Upsert logic for social login and registration
+        const filter = { email: email };
+        const options = { upsert: true };
+
+        const updateDoc = {
+          $set: {
+            name: user.name.trim(),
+            role: userRole,
+            Image_URL: user.Image_URL || null,
+            phoneNumber: user.phoneNumber || null,
+            updatedAt: new Date(),
+          },
+          $setOnInsert: {
+            createdAt: new Date(),
+          },
+        };
+
+        const result = await userCollection.updateOne(
+          filter,
+          updateDoc,
+          options
+        );
+
+        res.status(200).json({
+          success: true,
+          message:
+            result.upsertedCount > 0
+              ? "User created successfully"
+              : "User login recorded",
+          result,
+        });
+      } catch (error) {
+        console.error("Error creating/updating user:", error);
+        res.status(500).json({
+          success: false,
+          message: "Failed to process user. Please try again later.",
+        });
       }
-    };
-
-    const result = await userCollection.updateOne(filter, updateDoc, options);
-
-    res.status(200).json({
-      success: true,
-      message: result.upsertedCount > 0 ? "User created" : "User logged in",
-      result
     });
-  } catch (error) {
-    console.error("Error creating/updating user:", error);
-    res.status(500).json({ success: false, message: "Server error" });
-  }
-});
 
     //Get user role
     app.get("/users/role/:email", verifyJWTToken, async (req, res) => {
@@ -463,10 +565,11 @@ async function run() {
     //Get User's Info by email
     app.get("/users/:email", verifyJWTToken, async (req, res) => {
       const email = req.params.email;
-      console.log("email", email);
+
       const result = await userCollection.findOne({
-        email: email.toLowerCase() || email.toUpperCase(),
+        email: { $regex: new RegExp(`^${email}$`, "i") },
       });
+
       if (!result) {
         return res.status(404).send({ message: "No result found" });
       }
